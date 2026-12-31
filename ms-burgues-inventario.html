@@ -135,6 +135,10 @@ pre.sql{background:#1b0b0c;color:#ffe9e7;border-radius:12px;padding:14px;overflo
 .modal{background:#fff;border-radius:18px;max-width:460px;width:100%;padding:20px;box-shadow:0 18px 50px rgba(0,0,0,.35)}
 .modal h3{margin:0 0 8px;font-size:20px}
 .modal p{line-height:1.55;color:#463735}
+.sound-btn[aria-pressed="true"]{background:var(--green,#159947)!important;color:#fff!important;border-color:transparent!important}
+.new-order-banner{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:9995;width:min(520px,calc(100vw - 24px));background:var(--red);color:#fff;border-radius:16px;padding:14px 16px;box-shadow:0 16px 40px rgba(0,0,0,.35);display:flex;gap:12px;align-items:center;cursor:pointer}
+.new-order-banner b{font-size:17px}.new-order-banner span{display:block;font-size:14px;opacity:.95;margin-top:2px}
+.new-order-banner button{margin-left:auto;flex:0 0 auto;width:38px;height:38px;border:0;border-radius:12px;background:rgba(255,255,255,.18);color:#fff;font-size:20px;cursor:pointer}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(18px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));background:var(--dark);color:#fff;padding:13px 18px;border-radius:12px;font-weight:800;z-index:80;max-width:calc(100vw - 28px);text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.3)}
 .payments{margin-top:10px;border-top:1px dashed var(--line);padding-top:8px}
 .payment{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid #f6ece7;font-size:14px;flex-wrap:wrap}
@@ -168,6 +172,7 @@ pre.sql{background:#1b0b0c;color:#ffe9e7;border-radius:12px;padding:14px;overflo
     </div>
     <div class="session-chip" id="sessionChip" hidden>
       <span id="sessionEmail"></span>
+      <button type="button" class="btn btn-ghost sound-btn" data-sound-toggle aria-pressed="false">Activar sonido</button>
       <button type="button" class="btn btn-ghost" id="logoutBtn">Salir</button>
     </div>
   </div>
@@ -252,6 +257,7 @@ pre.sql{background:#1b0b0c;color:#ffe9e7;border-radius:12px;padding:14px;overflo
     <div id="tab-pedidos" hidden>
       <div class="card">
         <h2>Pedidos del menú</h2>
+        <p class="muted small"><b>Sonido de pedido nuevo:</b> pulsa «Activar sonido» una vez y deja esta página abierta; sonará una campana cuando llegue un pedido nuevo de tu negocio.</p>
         <p class="muted small">Cada pedido que un cliente hace en tu menú llega aquí como <b>pendiente</b> y <b>no descuenta nada</b> todavía. Cuando pulses <b>«Confirmar y descontar»</b>, se descuentan del inventario los ingredientes de la receta de cada producto pedido, la venta suma a la caja y la fidelidad se aplica sola: si la compra pasa de RD$500 se le suma un sello a la tarjeta Cliente Fiel del cliente y te sale el botón para enviarle su tarjeta por WhatsApp. Si el cliente trae un premio ganado, su descuento o producto gratis ya viene aplicado en el total y se ve en la ficha antes de confirmar. Si un producto no tiene receta, no se descuenta nada por ese producto: créala primero en la pestaña <b>Recetas</b>.</p>
         <div class="toolbar" style="margin-bottom:0">
           <div class="field grow">
@@ -259,6 +265,8 @@ pre.sql{background:#1b0b0c;color:#ffe9e7;border-radius:12px;padding:14px;overflo
             <input id="orderSearch" type="search" placeholder="Nombre o teléfono">
           </div>
           <button type="button" class="btn btn-light" id="refreshOrdersBtn">Actualizar pedidos</button>
+          <button type="button" class="btn btn-light sound-btn" data-sound-toggle aria-pressed="false">Activar sonido</button>
+          <button type="button" class="btn btn-light" id="testSoundBtn">Probar sonido</button>
         </div>
       </div>
       <div class="summary" id="orderSummary"></div>
@@ -727,6 +735,7 @@ pre.sql{background:#1b0b0c;color:#ffe9e7;border-radius:12px;padding:14px;overflo
     </div>
   </div>
 </div>
+<div class="new-order-banner" id="newOrderBanner" role="alert" hidden><div><b id="newOrderTitle">Pedido nuevo</b><span id="newOrderText"></span></div><button type="button" id="newOrderClose" aria-label="Cerrar aviso">×</button></div>
 <div class="toast" id="toast" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js" integrity="sha384-tuevtT+97g9yLeuT/m52ejUJbc0hzsN6MPLiQEccySreiGjrcgk2tMBJR7/l6HGM" crossorigin="anonymous"></script>
@@ -1811,6 +1820,7 @@ function loadAll(){
       if (updateErr) showError("appError", "Pedidos/caja no cargaron: " + updateErr.error.message + ". Pulsa Actualizar; si sigue, ejecuta el SQL de actualización.");
     }
     state.loaded = true;
+    noteOrdersLoaded(state.orders);
     renderAll();
   }).catch(function(e){
     showError("appError", "No se pudo cargar el inventario: " + (e.message || e) + ". Revisa tu conexión y pulsa Actualizar.");
@@ -3383,6 +3393,156 @@ $("exportDebtsBtn").addEventListener("click", function(){
   toast("Deudas exportadas en CSV.");
 });
 
+
+/* ---------- Aviso con sonido de pedido nuevo ---------- */
+var soundEnabled = false;      /* preferencia guardada por negocio */
+var soundUnlocked = false;     /* audio desbloqueado con un toque en esta visita */
+var audioCtx = null;
+var knownPendingIds = {};
+var ordersSeeded = false;
+var soundPollBusy = false;
+function soundPrefKey(){ return "msb-inv-sound-" + bizSlug(); }
+function loadSoundPref(){
+  try { soundEnabled = localStorage.getItem(soundPrefKey()) === "on"; } catch(e){ soundEnabled = false; }
+  updateSoundButtons();
+}
+function saveSoundPref(){
+  try { localStorage.setItem(soundPrefKey(), soundEnabled ? "on" : "off"); } catch(e){}
+}
+function updateSoundButtons(){
+  document.querySelectorAll("[data-sound-toggle]").forEach(function(b){
+    var on = soundEnabled && soundUnlocked;
+    b.textContent = on ? "Sonido activado" : "Activar sonido";
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.title = on ? "Toca para desactivar el sonido de pedido nuevo" : "Toca para activar el sonido de pedido nuevo";
+  });
+}
+function playBell(){
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return Promise.resolve(false);
+    if (!audioCtx) audioCtx = new AC();
+    return audioCtx.resume().then(function(){
+      var t0 = audioCtx.currentTime + 0.02;
+      [0, 0.38, 0.76].forEach(function(off){
+        [880, 1318.5].forEach(function(freq, i){
+          var osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+          osc.type = "sine"; osc.frequency.value = freq;
+          var start = t0 + off, peak = i === 0 ? 0.22 : 0.10;
+          gain.gain.setValueAtTime(0.0001, start);
+          gain.gain.exponentialRampToValueAtTime(peak, start + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.34);
+          osc.connect(gain); gain.connect(audioCtx.destination);
+          osc.start(start); osc.stop(start + 0.36);
+        });
+      });
+      return true;
+    }).catch(function(){ return false; });
+  } catch(e){ return Promise.resolve(false); }
+}
+function seedKnownOrders(orders){
+  knownPendingIds = {};
+  (orders || []).forEach(function(o){ if (o && o.id && o.status === "pending") knownPendingIds[o.id] = true; });
+  ordersSeeded = true;
+}
+function orderAlertText(o){
+  var who = String(o.customer_name || "Cliente").trim() || "Cliente";
+  return who + " · " + money(o.total);
+}
+function showNewOrderAlert(newOrders){
+  if (!newOrders.length) return;
+  var first = newOrders[0];
+  var title = newOrders.length === 1 ? "Pedido nuevo" : newOrders.length + " pedidos nuevos";
+  var text = orderAlertText(first) + (newOrders.length > 1 ? " y " + (newOrders.length - 1) + " más" : "") + ". Toca para verlos en Pedidos.";
+  $("newOrderTitle").textContent = title;
+  $("newOrderText").textContent = text;
+  var banner = $("newOrderBanner");
+  banner.hidden = false;
+  clearTimeout(showNewOrderAlert._h);
+  showNewOrderAlert._h = setTimeout(function(){ banner.hidden = true; }, 15000);
+  toast(title + ": " + text);
+  if (soundEnabled && soundUnlocked) playBell();
+  try {
+    if ("Notification" in window && Notification.permission === "granted") {
+      var n = new Notification(title + " · " + bizName(), {body: text, tag: "pedido-" + first.id});
+      n.onclick = function(){ window.focus(); goTab("pedidos"); n.close(); };
+    }
+  } catch(e){}
+  try { if (navigator.vibrate) navigator.vibrate([180, 80, 180]); } catch(e){}
+}
+function noteOrdersLoaded(orders){
+  if (!currentUser) return;
+  var pending = (orders || []).filter(function(o){ return o && o.id && o.status === "pending" && o.source !== "local"; });
+  if (!ordersSeeded) { seedKnownOrders(orders); return; }
+  var fresh = pending.filter(function(o){ return !knownPendingIds[o.id]; });
+  pending.forEach(function(o){ knownPendingIds[o.id] = true; });
+  if (fresh.length && soundEnabled) showNewOrderAlert(fresh);
+}
+function pollNewOrders(){
+  if (!db || !currentUser || !currentBusiness || $("appView").hidden || soundPollBusy) return;
+  if (!soundEnabled) return;
+  soundPollBusy = true;
+  var q = db.from("menu_orders").select("id,customer_name,total,status,created_at,business_id,source")
+    .eq("status", "pending").order("created_at", {ascending:false}).limit(100);
+  if (multiReady && currentBusiness.id) q = q.eq("business_id", currentBusiness.id);
+  q.then(function(res){
+    soundPollBusy = false;
+    if (res.error || !currentUser) return;
+    var rows = (res.data || []).filter(function(o){
+      return o.source !== "local" && (!o.business_id || !currentBusiness.id || o.business_id === currentBusiness.id);
+    });
+    if (!ordersSeeded) { seedKnownOrders(rows); return; }
+    var fresh = rows.filter(function(o){ return !knownPendingIds[o.id]; });
+    rows.forEach(function(o){ knownPendingIds[o.id] = true; });
+    if (fresh.length) {
+      showNewOrderAlert(fresh);
+      var a = document.activeElement;
+      var typing = a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName);
+      if (!typing && $("confirmBack").hidden && $("cashModalBack").hidden) loadAll();
+      else {
+        var badge = $("pendingCount");
+        var current = parseInt(badge.textContent, 10) || 0;
+        badge.textContent = current + fresh.length; badge.hidden = false;
+      }
+    }
+  }).catch(function(){ soundPollBusy = false; });
+}
+function activateSound(test){
+  soundEnabled = true; saveSoundPref();
+  seedKnownOrders(state.orders);
+  return playBell().then(function(ok){
+    soundUnlocked = !!ok;
+    updateSoundButtons();
+    if (ok) toast(test ? "Sonido activado. Así sonará cuando llegue un pedido nuevo." : "Sonido de pedido nuevo activado.");
+    else toast("Tu navegador no dejó activar el sonido. Revisa el volumen y toca otra vez «Activar sonido».");
+    try {
+      if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+    } catch(e){}
+    return ok;
+  });
+}
+document.querySelectorAll("[data-sound-toggle]").forEach(function(b){
+  b.addEventListener("click", function(){
+    if (soundEnabled && soundUnlocked) {
+      soundEnabled = false; soundUnlocked = false; saveSoundPref(); updateSoundButtons();
+      toast("Sonido de pedido nuevo desactivado.");
+    } else activateSound(true);
+  });
+});
+$("testSoundBtn").addEventListener("click", function(){
+  if (soundEnabled && soundUnlocked) playBell();
+  else activateSound(true);
+});
+$("newOrderBanner").addEventListener("click", function(){
+  $("newOrderBanner").hidden = true;
+  goTab("pedidos"); loadAll();
+  window.scrollTo({top:0, behavior:"smooth"});
+});
+$("newOrderClose").addEventListener("click", function(e){
+  e.stopPropagation(); $("newOrderBanner").hidden = true;
+});
+setInterval(pollNewOrders, 20000);
+
 /* ---------- Sesión ---------- */
 function showApp(email){
   $("loginView").hidden = true;
@@ -3390,6 +3550,8 @@ function showApp(email){
   $("sessionChip").hidden = false;
   $("sessionEmail").textContent = email;
   $("multiNotice").hidden = !!multiReady;
+  ordersSeeded = false; knownPendingIds = {}; soundUnlocked = false;
+  loadSoundPref();
   fillBizFields();
   loadAll();
 }
@@ -3469,6 +3631,8 @@ $("logoutBtn").addEventListener("click", function(){
   state.orders = []; state.recipes = []; state.menuProducts = [];
   state.cashSessions = []; state.cashMovements = []; state.localCart = {};
   currentUser = null; currentBusiness = null;
+  ordersSeeded = false; knownPendingIds = {}; soundUnlocked = false;
+  $("newOrderBanner").hidden = true;
   showLogin();
   toast("Sesión cerrada.");
 });
